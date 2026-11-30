@@ -83,7 +83,9 @@ DEFAULT_CONFIG = {
 # Short name used in the header line, e.g. "E&S — QUOTE SENT".
 PIPELINE_SHORT = {"ES_CARRIER": "E&S", "DIRECT_SOLD": "DIRECT",
                   "BROKER_SOLD": "BROKER", "REINSURANCE": "REINSURANCE",
-                  None: "UNASSIGNED"}
+                  # London deals are all E&S; Atlas stopped filling the old
+                  # `pipeline` dropdown on 2026-11-24, so blank means E&S there.
+                  None: "E&S" if tw.TEAM_ID else "UNASSIGNED"}
 # Stages whose message always carries a value, $0 included.
 MONEY_STAGES = {"CLOSED_WON", "QUOTE_SENT"}
 SYMBOLS = {"USD": "$", "GBP": "£", "EUR": "€"}
@@ -548,8 +550,10 @@ def card(cfg, opp, ctx, headline, updated_label, stage=None, transition=None):
     stage = stage or opp.get("stage")
     pipeline = opp.get("pipeline")
     emoji = STAGE_EMOJI.get(stage, "\U0001f514")
-    header = (f"{emoji} <b>{PIPELINE_SHORT.get(pipeline, pipeline_label(pipeline).upper())}"
-              f" — {headline.upper()}</b> {emoji}")
+    prefix = f"{PIPELINE_SHORT.get(pipeline, pipeline_label(pipeline).upper())} — "
+    if tw.TEAM_ID and headline == "New Deal":
+        prefix = ""          # London: the title is just NEW DEAL (Harry 2026-11-30)
+    header = f"{emoji} <b>{prefix}{headline.upper()}</b> {emoji}"
 
     lines = [header, ""]
     company = company_field(opp, ctx, "name")
