@@ -407,6 +407,33 @@ def fmt_time(iso, cfg):
     return f"{local.strftime('%B %-d, %Y at %-I:%M %p')} {label}".strip()
 
 
+def fmt_date(value):
+    """'December 23, 2026' from a date-only field. No timezone shift: an
+    effective date is a calendar day, and converting it would move it back one."""
+    try:
+        return datetime.strptime(str(value or "")[:10], "%Y-%m-%d").strftime("%B %-d, %Y")
+    except ValueError:
+        return None
+
+
+ATLAS_SYNC = "atlas-cbl-twenty-crm"
+
+
+def effective_date(opp, stage):
+    """Policy effective date for a card, or None.
+
+    Atlas's own sync leaves policyEffectiveDate blank and writes the quote's
+    effective date into closeDate instead, so that is the fallback for the open
+    deals it creates. Never on won/lost deals: closeDate is the close day there."""
+    eff = fmt_date(opp.get("policyEffectiveDate"))
+    if eff:
+        return eff
+    if (stage in ("QUOTE_RECEIVED", "QUOTE_SENT")
+            and (opp.get("createdBy") or {}).get("name") == ATLAS_SYNC):
+        return fmt_date(opp.get("closeDate"))
+    return None
+
+
 def pretty_enum(value):
     """INSURANCE_BROKER -> Insurance Broker."""
     if not value:
@@ -552,6 +579,10 @@ def card(cfg, opp, ctx, headline, updated_label, stage=None, transition=None):
         lines.append(f"\U0001f4b0 Amount: <b>{fmt_money(val, cur)}</b>")
     elif amt:
         lines.append(f"\U0001f4b0 Amount: <b>{amt}</b>")
+
+    eff = effective_date(opp, stage)
+    lines.append(f"\U0001f5d3 Effective Date: <b>{eff}</b>" if eff
+                 else "\U0001f5d3 Effective Date: <i>not set in Twenty</i>")
 
     people = []
     owner = deal_owner(ctx, opp)
