@@ -37,7 +37,6 @@ def main():
 
     for period in ("daily", "weekly", "monthly"):
         bot.send(tg, TAG + reports.report(cfg, period, caches))
-    bot.send(tg, TAG + bot.cmd_pipeline(cfg, caches))
     bot.send(tg, TAG + bot.cmd_recent(cfg, caches, 5))
     bot.send(tg, TAG + bot.cmd_status(cfg, bot.load_json(bot.STATE_FILE, {})))
     bot.send(tg, bot.HELP)

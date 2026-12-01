@@ -1351,18 +1351,15 @@ def after_cards(cfg, tg, state, live, caches, cleared):
 
 # ------------------------------------------------------------------ commands
 COMMANDS = [
-    ("deals", "Every deal and the stage it sits on"),
     ("daily", "Today's stage changes and closed business"),
     ("weekly", "This week (since Monday)"),
     ("monthly", "This month (since the 1st)"),
     ("yesterday", "Yesterday's full day"),
     ("lastweek", "Last full week (Mon-Sun)"),
     ("lastmonth", "Last full month"),
-    ("pipeline", "Deal counts and value by stage now"),
     ("quotes", "Who has sent quotes: rep leaderboard"),
     ("closed", "Submissions and closed won leaderboards"),
     ("bymonth", "Book growth month by month"),
-    ("byweek", "Book growth week by week"),
     ("broker", "Top producing Partners by closed won"),
     ("appointed", "Appointed agencies per rep: producing vs not"),
 ]
@@ -1375,29 +1372,6 @@ HELP = ("<b>Twenty deal bot</b>\n"
 def won_first(order):
     """Stage list with Closed Won on top (most informative first)."""
     return [s for s in order if s == "CLOSED_WON"] + [s for s in order if s != "CLOSED_WON"]
-
-
-def cmd_pipeline(cfg, caches):
-    opps = [o for o in live_opportunities() if watched(o, cfg) and not hidden(o)]
-    counts, totals = {}, {}
-    for o in opps:
-        s = o.get("stage")
-        counts[s] = counts.get(s, 0) + 1
-        totals[s] = totals.get(s, 0.0) + (amount_value(o.get("amount")) or 0.0)
-    # Every stage is listed, empty ones included, so the shape of the pipeline
-    # is always visible.
-    order = won_first(list(STAGE_ORDER) + [s for s in counts if s not in STAGE_ORDER])
-    lines = [f"<b>Pipeline now</b> — {len(opps)} deals"]
-    for s in order:
-        lines.append(f"{STAGE_EMOJI.get(s, BULLET)} {stage_label(s)}: "
-                     f"<b>{counts.get(s, 0)}</b> · {fmt_money(totals.get(s) or 0)}")
-    open_val = sum(v for k, v in totals.items() if k != "CLOSED_WON")
-    lines.append(f"Open pipeline value: <b>{fmt_money(open_val)}</b>")
-
-    if cfg.get("show_appointments", True):
-        lines.append("")
-        lines.append(appointments_line(cfg, caches))
-    return "\n".join(lines)
 
 
 def appointments_line(cfg, caches):
@@ -1608,99 +1582,10 @@ def cmd_appointed(cfg, caches):
     return "\n".join(lines)
 
 
-def cmd_byweek(cfg, caches):
-    """Book growth by week (Mon-Sun): Closed Won premium per week (by Close
-    date, else created date), the running book total and week-on-week growth."""
-    opps = [o for o in live_opportunities()
-            if watched(o, cfg) and not hidden(o) and o.get("stage") == "CLOSED_WON"]
-    now = now_local(cfg)
-    tz = now.tzinfo
-    weeks = {}
-    for o in opps:
-        when = parse_iso(o.get("closeDate")) or parse_iso(o.get("createdAt"))
-        if not when:
-            continue
-        if tz is not None:
-            when = when.astimezone(tz)
-        key = (when - timedelta(days=when.weekday())).date()
-        n, v = weeks.get(key, (0, 0.0))
-        weeks[key] = (n + 1, v + (amount_value(o.get("amount")) or 0.0))
-    if not weeks:
-        return "\U0001f4c8 <b>Book by week</b>\n\nNothing closed won yet."
-
-    # Every week from the first win to now, empty ones included.
-    this_week = (now - timedelta(days=now.weekday())).date()
-    keys, k = [], min(weeks)
-    while k <= this_week:
-        keys.append(k)
-        k += timedelta(days=7)
-
-    total_n = sum(n for n, _ in weeks.values())
-    total_v = sum(v for _, v in weeks.values())
-    lines = [f"\U0001f4c8 <b>Book by week</b> \u2014 {fmt_money(total_v)} \u00b7 "
-             f"{total_n} deal{'s' if total_n != 1 else ''}", ""]
-    book, prev_won = 0.0, None
-    for k in keys:
-        n, v = weeks.get(k, (0, 0.0))
-        before = book
-        book += v
-        label = f"Week of {k.strftime('%-d %b %Y')}"
-        if k == this_week:
-            label += " (so far)"
-        growth = f" (+{v / before * 100:.0f}%)" if before and v else ""
-        wow = ""
-        # No week-on-week for the week in progress: a partial week always
-        # looks like a collapse.
-        if prev_won and k != this_week:
-            delta = (v - prev_won) / prev_won * 100
-            arrow = "\u25b2" if delta >= 0 else "\u25bc"
-            wow = f" \u00b7 {arrow}{abs(delta):.0f}% vs prior week"
-        lines.append(f"<b>{label}</b>")
-        lines.append(f"   Won {n} \u00b7 {fmt_money(v)}{wow}")
-        lines.append(f"   Book {fmt_money(book)}{growth}")
-        prev_won = v
-    return "\n".join(lines)
-
-
-def cmd_deals(cfg, caches, arg=""):
-    """Every deal grouped by stage, by company. Long lists are trimmed."""
-    import deal_log
-    opps = [o for o in live_opportunities() if watched(o, cfg) and not hidden(o)]
-    rows = deal_log.collect(opps)
-    deal_log.write(rows)
-
-    by_stage = {}
-    for r in rows:
-        by_stage.setdefault(r["stage"], []).append(r)
-    order = [stage_label(v) for v in STAGE_ORDER]
-    order += [s for s in by_stage if s not in order]
-
-    wanted = arg.strip().lower()
-    if wanted:
-        order = [s for s in order if wanted in s.lower()] or order
-
-    lines = [f"<b>Deals by stage</b> \u2014 {len(rows)} total"]
-    for st in order:
-        group = by_stage.get(st, [])
-        lines.append(f"\n{STAGE_EMOJI.get(next((v for v in STAGE_ORDER if stage_label(v) == st), ''), BULLET)}"
-                     f" <b>{st}: {len(group)}</b>")
-        if not group:
-            continue
-        shown = group if (wanted or len(group) <= 12) else group[:12]
-        for r in shown[:40]:
-            who = r["company"] or r["deal"]
-            amt = f" \u00b7 ${float(r['amount']):,.0f}" if r["amount"] else ""
-            lines.append(f"   {html.escape(who[:44])} \u2014 {html.escape(r['owner'])}{amt}")
-        if len(group) > len(shown[:40]):
-            lines.append(f"   \u2026 and {len(group) - len(shown[:40])} more "
-                         f"(/deals {st.split()[0].lower()} for the full list)")
-    return "\n".join(lines)
-
-
 SLOW_COMMANDS = {"/daily", "/today", "/weekly", "/week", "/monthly", "/month",
-                 "/yesterday", "/lastweek", "/lastmonth", "/deals",
-                 "/pipeline", "/quotes", "/leaderboard", "/closed", "/won",
-                 "/bymonth", "/byweek", "/broker", "/brokers", "/appointed"}
+                 "/yesterday", "/lastweek", "/lastmonth",
+                 "/quotes", "/leaderboard", "/closed", "/won",
+                 "/bymonth", "/broker", "/brokers", "/appointed"}
 
 
 def handle_command(text, chat_id, cfg, tg, state, caches, thread_id=None):
@@ -1727,19 +1612,12 @@ def handle_command(text, chat_id, cfg, tg, state, caches, thread_id=None):
             send(tg, reports.report(cfg, "weekly", caches, previous=True), chat_id, thread_id)
         elif cmd == "/lastmonth":
             send(tg, reports.report(cfg, "monthly", caches, previous=True), chat_id, thread_id)
-        elif cmd == "/deals":
-            send_long(tg, cmd_deals(cfg, caches, " ".join(text.strip().split()[1:])),
-                      chat_id, thread_id)
-        elif cmd == "/pipeline":
-            send(tg, cmd_pipeline(cfg, caches), chat_id, thread_id)
         elif cmd in ("/quotes", "/leaderboard"):
             send_long(tg, cmd_quotes(cfg, caches), chat_id, thread_id)
         elif cmd in ("/closed", "/won"):
             send_long(tg, cmd_closed(cfg, caches), chat_id, thread_id)
         elif cmd in ("/bymonth", "/growth"):
             send_long(tg, cmd_bymonth(cfg, caches), chat_id, thread_id)
-        elif cmd in ("/byweek", "/weekly_growth"):
-            send_long(tg, cmd_byweek(cfg, caches), chat_id, thread_id)
         elif cmd in ("/broker", "/brokers"):
             send_long(tg, cmd_broker(cfg, caches), chat_id, thread_id)
         elif cmd == "/appointed":

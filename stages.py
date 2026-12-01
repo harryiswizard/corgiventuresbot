@@ -96,7 +96,7 @@ def _load():
 _STAGES, _PIPELINES = _load()
 
 # Stages the bot ignores entirely (config `hidden_stages`): no cards, and left
-# out of /pipeline, /deals, /quotes and the reports. Closed Lost by default.
+# out of /quotes and the reports. Closed Lost by default.
 try:
     with open(instance.CONFIG_FILE) as _f:
         HIDDEN_STAGES = set(json.load(_f).get("hidden_stages", ["CLOSED_LOST"]))

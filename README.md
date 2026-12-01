@@ -83,7 +83,6 @@ is the number being reported on.
 | `/daily` | Today: closed won and quotes sent with values, every stage change, pipeline now |
 | `/weekly` | This week since Monday 00:00, plus per-owner and per-day breakdowns |
 | `/monthly` | This month since the 1st, same shape |
-| `/pipeline` | Deal counts and value by stage right now |
 | `/quotes` | Every deal a quote has gone out on, by rep, with a leaderboard |
 
 (`/chatid` also works, undocumented, for adding the bot to a group.)
