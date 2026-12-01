@@ -58,6 +58,10 @@ def main():
   held=len(old)-len(go)
   stamp=now.strftime('%Y-%m-%dT%H%M%SZ')
   print(stamp,f'quoted={len(opps)} older_than_{cut:%Y-%m-%d}={len(old)} held_effective_under_a_month_past={held} to_move={len(go)} premium=${sum((o["amount"]["amountMicros"] or 0)/1e6 for o in go):,.0f}')
+  if os.environ.get('GITHUB_ACTIONS'): print(f'::notice::quoted={len(opps)} to_move={len(go)} held={held}')
+  if '--check-write' in sys.argv:  # no-change write: proves the key can edit deals
+    d=next(pages('opportunities',f'and(teamId[eq]:{L},stage[eq]:CLOSED_LOST)',1))
+    http('opportunities/'+d['id'],'PATCH',{'stage':'CLOSED_LOST'});print('::notice::write check ok')
   if '--apply' not in sys.argv: return
   if '--limit' in sys.argv: go=go[:int(sys.argv[sys.argv.index('--limit')+1])]
   if len(go)>CAP and '--force' not in sys.argv: sys.exit('STOPPED: %d deals is over the cap of %d, nothing moved'%(len(go),CAP))

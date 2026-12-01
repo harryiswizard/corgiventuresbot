@@ -29,4 +29,4 @@ jobs:
         env:
           TWENTY_TOKEN: ${{ secrets.TWENTY_TOKEN_LONDON }}
           TWENTY_BASE: "https://corgi-ventures.crm.corgiinsure.com"
-        run: python -u jobs/expire_quotes.py --apply
+        run: python -u jobs/expire_quotes.py --apply ${{ github.event_name == 'push' && '--check-write' || '' }}
