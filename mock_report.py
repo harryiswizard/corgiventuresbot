@@ -49,7 +49,7 @@ def fake_events(cfg, days, submissions, quotes, wins, appointments):
 
 def mock(cfg, period, days, numbers, snapshot, appointed_total, recent):
     evs, deals = fake_events(cfg, days, *numbers)
-    reports.appointments_line = lambda c: (
+    reports.appointments_line = lambda c, k=None: (
         f"\U0001f91d <b>Appointed agencies: {appointed_total}</b>\n"
         f"   {recent[0]} in the last 7 days \u00b7 {recent[1]} in the last 30")
     reports.load_events = lambda c, s, e: [dict(x, _ts=datetime.fromisoformat(x["ts"]))

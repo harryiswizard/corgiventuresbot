@@ -436,6 +436,6 @@ def report(cfg, period, caches=None, previous=False):
 
     if cfg.get("show_appointments", True):
         lines.append("")
-        lines.append(appointments_line(cfg))
+        lines.append(appointments_line(cfg, caches or ({}, {})))
 
     return "\n".join(lines)
