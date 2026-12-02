@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["atlas_sync.py", ".github/workflows/atlas-sync.yml"]
+    paths: ["atlas_sync.py", "blocklist_hashes.json", ".github/workflows/atlas-sync.yml"]
 
 concurrency:
   group: atlas-sync
@@ -29,7 +29,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: atlas_sync.py
+          sparse-checkout: |
+            atlas_sync.py
+            blocklist_hashes.json
           sparse-checkout-cone-mode: false
 
       - uses: actions/setup-python@v5

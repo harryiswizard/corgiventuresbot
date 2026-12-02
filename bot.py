@@ -562,6 +562,9 @@ def card(cfg, opp, ctx, headline, updated_label, stage=None, transition=None):
         if company:
             purl = f"{cfg['app_base_url'].rstrip('/')}/object/brokerFirm/{opp['companyId']}"
             lines.append(f'\U0001f91d Partner: <b><a href="{purl}">{esc(company)}</a></b>')
+        elif opp.get("atlasPartnerName"):
+            # not linked in Twenty yet (the Atlas sync links it within a minute): name it from Atlas
+            lines.append(f"\U0001f91d Partner: <b>{esc(opp['atlasPartnerName'])}</b>")
         else:
             lines.append("\U0001f91d Partner: <i>not set in Twenty</i>")
     elif company:

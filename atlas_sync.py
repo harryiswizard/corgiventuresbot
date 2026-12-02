@@ -60,6 +60,38 @@ COVER = [  # Atlas line slug fragment -> Twenty coveragesRequested option
     ("med-malpractice", "MEDICAL_MALPRACTICE"),
 ]
 STATES = set("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split())
+GENERIC = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "aol.com", "icloud.com", "msn.com", "live.com",
+           "comcast.net", "att.net", "sbcglobal.net", "me.com", "protonmail.com", "ymail.com"}
+STAFF = ("corgi.com", "trycorgi.com", "corgi.insure", "insurecorgi.tech", "corgi.team", "beagleforpm.com")
+try:
+    _BL = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "blocklist_hashes.json")))
+except (OSError, ValueError):
+    _BL = {"names": [], "domains": []}
+_BLN, _BLD = set(_BL["names"]), set(_BL["domains"])
+
+
+def host(u):
+    u = re.sub(r"^https?://", "", (u or "").lower().strip())
+    return re.sub(r"^www\.", "", u).split("/")[0]
+
+
+def blocked(name=None, domain=None):
+    """Harry's never-push list (hashed copy of ~/twenty-blocklist)."""
+    import hashlib
+    h = lambda x: hashlib.sha256(x.encode()).hexdigest()
+    if name:
+        n = name.lower().replace("&", " and ")
+        n = re.sub(r"[^a-z0-9 ]", " ", n)
+        n = re.sub(r"\b(inc|llc|co|corp|ltd|the|dba)\b", " ", n)
+        if h(re.sub(r"\s+", " ", n).strip()) in _BLN:
+            return True
+    if domain:
+        d = re.sub(r"^www\.", "", re.sub(r"^https?://", "", domain.lower().strip())).split("/")[0]
+        if h(d) in _BLD:
+            return True
+    return False
+
+
 ALIAS = {"allie karen": "allie k", "ned frost": "edward frost", "matthew": "matthew bebb"}
 
 
@@ -399,9 +431,59 @@ class Sync:
         n = (name or "").strip().lower()
         return self.members.get(n) or self.members.get(ALIAS.get(n, "\0"))
 
-    def firm_for(self, pname):
-        c = self.firms_by_name.get(norm(pname)) or []
-        return c[0] if len(c) == 1 else None
+    def firm_for(self, pname, emails=(), create=False, owner=None, producer=None):
+        """The London Partner for an Atlas partner. Exact name, then the same name
+        give or take punctuation/LLC (several: the owned, oldest one), then the
+        broker's email domain. With create, a broker missing from Twenty is added
+        as a London Partner (never one on the never-push blocklist)."""
+        exact = [f for f in self.firms_by_id.values() if (f.get("name") or "").strip().lower() == pname.strip().lower()]
+        c = exact or self.firms_by_name.get(norm(pname)) or []
+        if c:
+            return sorted(c, key=lambda f: (not f.get("partnerOwnerId"), f.get("createdAt") or ""))[0]
+        doms = [e.split("@")[-1].lower() for e in emails if e and "@" in e]
+        doms = [d for d in dict.fromkeys(doms) if d not in GENERIC and not d.endswith(STAFF)]
+        for d in doms:
+            hit = [f for f in self.firms_by_id.values() if host((f.get("domainName") or {}).get("primaryLinkUrl")) == d]
+            if hit:
+                return sorted(hit, key=lambda f: (not f.get("partnerOwnerId"), f.get("createdAt") or ""))[0]
+        if not create or blocked(pname, doms[0] if doms else None):
+            return None
+        body = {"name": pname.strip(), "teamId": TEAM}
+        if owner:
+            body["partnerOwnerId"] = owner
+        if doms:
+            body["domainName"] = {"primaryLinkUrl": "https://" + doms[0], "primaryLinkLabel": "", "secondaryLinks": []}
+        if DRY:
+            log("   would create Partner" + ((" " + pname) if VERBOSE else ""))
+            return None
+        try:
+            f = self.tw.http("brokerFirms", "POST", body)["data"]["createBrokerFirm"]
+        except RuntimeError:
+            body.pop("domainName", None)  # domain already held by another team's Partner
+            f = self.tw.http("brokerFirms", "POST", body)["data"]["createBrokerFirm"]
+        self.firms_by_id[f["id"]] = f
+        self.firms_by_name.setdefault(norm(f["name"]), []).append(f)
+        log("   created Partner" + ((" " + pname) if VERBOSE else ""))
+        if producer and producer.get("email"):
+            self.new_contact(producer, f["id"], owner)
+        return f
+
+    def new_contact(self, producer, firm_id, owner):
+        email = producer["email"].strip().lower()
+        if self.broker_for(email, firm_id) or blocked(None, email.split("@")[-1]):
+            return
+        parts = (producer.get("name") or "").strip().split(" ", 1)
+        body = {"teamId": TEAM, "brokerFirmId": firm_id, "emails": {"primaryEmail": email, "additionalEmails": []},
+                "name": {"firstName": parts[0] if parts[0] else email.split("@")[0], "lastName": parts[1] if len(parts) > 1 else ""}}
+        if owner:
+            body["ownerId"] = owner
+        if DRY:
+            return
+        try:
+            self.tw.http("brokers", "POST", body)
+            log("   created Partner contact")
+        except RuntimeError:
+            pass
 
     def broker_for(self, email, firm_id):
         if not email:
@@ -518,19 +600,30 @@ class Sync:
         d = {}
         pid = q.get("partner_id")
         ap = self.partners.get(pid) or {}
-        pinfo = self.partner_info(pid) if pid and B("brokerCommissionRate", "ownerId") else {}
+        need_firm = B("brokerFirmId")
+        pinfo = self.partner_info(pid) if pid and B("brokerCommissionRate", "ownerId", "brokerFirmId", "brokerId") else {}
         pname = q.get("partner_name") or ap.get("name")
-        firm = self.firm_for(pname) if pname else None
+        atlas_owner = self.member(((ap.get("deal_owner") or pinfo.get("deal_owner") or {}) or {}).get("name")) \
+            or self.member(((pinfo.get("invited_by") or {}) or {}).get("name"))
+        cb0 = q.get("created_by") or {}
+        firm = None
+        if pname and need_firm:
+            mails = [cb0.get("email") or ""] + [m.get("email") or "" for m in pinfo.get("members") or []]
+            prod = cb0 if (cb0.get("email") or "").lower().split("@")[-1] not in GENERIC and \
+                not (cb0.get("email") or "").lower().endswith(STAFF) else None
+            # only real London brokers get a Partner made (not the house "Corgi Ventures MGA")
+            real = pid in self.partners and pid != ROOT_PARTNER
+            firm = self.firm_for(pname, mails, create=real, owner=atlas_owner, producer=prod) if real or pid != ROOT_PARTNER else None
+        elif o is not None and o.get("brokerFirmId"):
+            firm = self.firms_by_id.get(o["brokerFirmId"])
         if firm:
             d["brokerFirmId"] = firm["id"]
-        owner = (firm or {}).get("partnerOwnerId") or self.member(((ap.get("deal_owner") or pinfo.get("deal_owner") or {}) or {}).get("name"))
-        if not owner:
-            owner = self.member(((pinfo.get("invited_by") or {}) or {}).get("name"))
+        owner = (firm or {}).get("partnerOwnerId") or atlas_owner
         if owner:
             d["ownerId"] = owner
         cb = q.get("created_by") or {}
         email = (cb.get("email") or "").strip().lower()
-        if email and not email.endswith(("@corgi.com", "@trycorgi.com", "@corgi.insure", "@insurecorgi.tech")):
+        if email and not email.split("@")[-1].endswith(STAFF):
             b = self.broker_for(email, (firm or {}).get("id"))
             if b:
                 d["brokerId"] = b
