@@ -46,6 +46,7 @@ STAGE_OF = {"needs_review": "QUOTE_RECEIVED", "submitted": "QUOTE_RECEIVED", "un
             "quoted": "QUOTED", "purchased": "CLOSED_WON"}
 PLAN = {"annual": ("PAID_IN_FULL", "ANNUAL"), "pay_in_full": ("PAID_IN_FULL", "ANNUAL"),
         "25-down-10-monthly": ("DOWN_25_PLUS_10", "MONTHLY"),
+        "20-down-10-monthly": ("DOWN_25_PLUS_10", "MONTHLY"),  # Harry: 20% down goes in as 25% down
         "monthly": ("MONTHLY_12", "MONTHLY"), "quarterly": ("QUARTERLY", None), "semi_annual": ("SEMI_ANNUAL", None)}
 COVER = [  # Atlas line slug fragment -> Twenty coveragesRequested option
     ("general-liability", "GL"), ("cgl", "GL"), ("commercial-property", "COMMERCIAL_PROPERTY"),
