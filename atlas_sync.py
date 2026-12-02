@@ -511,7 +511,7 @@ class Sync:
         need_pol = bound and B("policyNumber", "boundAt", "policyExpirationDate", "atlasPolicyStatus")
         need_pay = bound and not pay.get("done") and (o is None or o.get("atlasPaymentPending") or
                                                       B("paymentMethod", "paymentPlan", "premiumCollected", "firstPaymentDate"))
-        if need_qget or need_pol:
+        if (need_qget or need_pol) and "created_by" not in q:
             q = {**q, **self.a.call("quote_get", quote_number=qn)}
         d = {}
         pid = q.get("partner_id")
@@ -671,7 +671,9 @@ class Sync:
         return None
 
     # ---- one quote
-    def process(self, q, fp):
+    def process(self, q, fp, fill_only=False):
+        """fill_only (backfill of older deals): blanks only, never a new deal or a
+        stage move, so old deals don't set off a burst of Telegram cards."""
         qn = q["quote_number"]
         stage = STAGE_OF.get(q.get("status"))
         if not stage or qn in self.skip:
@@ -687,6 +689,8 @@ class Sync:
             want, q2, pols = self.desired(q, o)
             body = {}
             cur = o.get("stage")
+            if fill_only:
+                stage = None
             cancelled = pols and all(str(p.get("status")).lower() == "cancelled" for p in pols)
             if stage == "CLOSED_WON" and cancelled:
                 if cur == "CLOSED_WON" and qn not in self.st["cancel_done"]:
@@ -717,6 +721,8 @@ class Sync:
                 return "updated:" + ",".join(sorted(body))
             return "ok"
         # no deal for this quote yet
+        if fill_only:
+            return "no-deal"
         miss = self.st["missing"].setdefault(qn, now().isoformat())
         if (now() - dt.datetime.fromisoformat(miss)).total_seconds() < GRACE_MIN * 60:
             return "wait"
@@ -798,6 +804,39 @@ class Sync:
             self.save()
         return n
 
+    def load_backfill(self):
+        """Every London deal with an Atlas quote number, not filled in the last week:
+        worked through in the time the live checks leave free. Won deals first."""
+        deals = self.tw.all("opportunities", "teamId[eq]:%s" % TEAM)
+        done = self.st.setdefault("backfilled", {})
+        order = {"CLOSED_WON": 0, "QUOTED": 1, "QUOTE_RECEIVED": 2}
+        q = []
+        for o in deals:
+            qns = re.findall(r"\b[A-Z0-9]{8}\b", o.get("atlasQuoteNumbers") or "")
+            if qns and time.time() - done.get(o["id"], 0) > 7 * 86400:
+                q.append((order.get(o.get("stage"), 3), o.get("createdAt") or "", o["id"], qns))
+        q.sort(key=lambda t: t[1], reverse=True)
+        q.sort(key=lambda t: t[0])
+        self.queue = [(i, qns) for _, _, i, qns in q]
+        self.queue_at = time.time()
+
+    def backfill_one(self, deal_id, qns):
+        """Read the deal's quotes, take the bound one (else the latest priced), fill blanks."""
+        got = []
+        for qn in dict.fromkeys(qns):
+            try:
+                got.append(self.a.call("quote_get", quote_number=qn))
+            except LookupError:
+                pass
+        rank = {"purchased": 3, "quoted": 2, "needs_review": 1}
+        got = [g for g in got if g.get("status") in rank and g.get("live_mode", True)]
+        r = "no-quote"
+        if got:
+            best = max(got, key=lambda g: (rank[g["status"]], g.get("created_at") or ""))
+            r = self.process(best, None, fill_only=True)
+        self.st["backfilled"][deal_id] = time.time()
+        return r
+
     def tick(self, deep=False):
         t0 = time.time()
         self.refresh_refs()
@@ -844,13 +883,43 @@ class Sync:
                     r = "error"
                     log("  ", qn, "error:", str(e)[:160] if VERBOSE else str(e).split(" -> ")[0][:80])
                 with rlock:
-                    if r not in ("wait", "error", "atlas-refused"):
+                    if r not in ("wait", "error", "atlas-refused") and fp:
                         self.st["fp"][qn] = fp
                     if r != "ok" and r != "wait" or VERBOSE:
                         log("  ", qn, r + ((" " + (q.get("insured_name") or "")) if VERBOSE else ""))
                     res[r.split(":")[0]] = res.get(r.split(":")[0], 0) + 1
                 self.save()
         list(self.wpool.map(run, order))
+        # leftover time: backfill older deals, a few at a time
+        if time.time() - getattr(self, "queue_at", 0) > 6 * 3600 or not hasattr(self, "queue"):
+            try:
+                self.load_backfill()
+            except RuntimeError:
+                self.queue = []
+        bf = {}
+        blk = threading.Lock()
+
+        def back(_):
+            while time.time() < stop - 8:
+                with blk:
+                    if not self.queue:
+                        return
+                    deal_id, qns = self.queue.pop(0)
+                try:
+                    r = self.backfill_one(deal_id, qns)
+                except LookupError:
+                    r = "atlas-refused"
+                except RuntimeError:
+                    r = "error"
+                with rlock:
+                    k = r.split(":")[0]
+                    bf[k] = bf.get(k, 0) + 1
+                self.save()
+        if time.time() < stop - 8:
+            list(self.wpool.map(back, range(WORKERS)))
+        if bf:
+            res["backfill"] = bf
+            res["backfill_left"] = len(self.queue)
         # forget fingerprints of quotes long gone from the window
         if len(self.st["fp"]) > 6000:
             keep = set(qs)
