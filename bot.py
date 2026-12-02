@@ -888,12 +888,21 @@ def hidden(opp):
     return opp.get("stage") in HIDDEN_STAGES
 
 
+_CTX_AT = [time.time()]
+
+
 def build_ctx(opps, caches):
     """Resolve the people and company details needed to render `opps`.
 
     Only ever called with the handful of deals about to appear in a message;
     resolving all of them up front stalled the poll."""
     members, companies = caches
+    # A poll run lasts hours: drop cached Partners every 10 min so an owner
+    # change in Twenty (e.g. Mera Ollie -> Fin) reaches the cards.
+    if time.time() - _CTX_AT[0] > 600:
+        companies.clear()
+        members.clear()
+        _CTX_AT[0] = time.time()
     if not members:
         try:
             members.update(tw.workspace_members())
