@@ -60,6 +60,11 @@ COVER = [  # Atlas line slug fragment -> Twenty coveragesRequested option
     ("med-malpractice", "MEDICAL_MALPRACTICE"),
 ]
 STATES = set("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split())
+# Atlas partner name -> its Partner's name in Twenty, where the two differ
+PARTNER_ALIAS = {
+    "inszone insurance services": "Inszone Insurance Services (HQ)",
+    "concise insurance marketing": "Concise Insurance",
+}
 GENERIC = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "aol.com", "icloud.com", "msn.com", "live.com",
            "comcast.net", "att.net", "sbcglobal.net", "me.com", "protonmail.com", "ymail.com"}
 STAFF = ("corgi.com", "trycorgi.com", "corgi.insure", "insurecorgi.tech", "corgi.team", "beagleforpm.com")
@@ -358,7 +363,7 @@ class Sync:
         self.local = threading.local()
         self.slock = threading.Lock()
         # long-lived pools, so each thread keeps its MCP session between ticks
-        self.lpool = ThreadPoolExecutor(3)
+        self.lpool = ThreadPoolExecutor(5)
         self.wpool = ThreadPoolExecutor(WORKERS)
         self.st = {"fp": {}, "missing": {}, "uw": {}, "pay": {}, "cancel_done": [], "alerts": {}, "has_deal": {}, "review": {}}
         if os.path.exists(STATE_FILE):
@@ -370,6 +375,7 @@ class Sync:
         self.pdetail = {}
         self.members, self.firms_by_name, self.lookup_at = {}, {}, 0
         self.firms_by_id = {}
+        self.no_create = False
         self.cancel_at = time.time() - 1500  # first cancellation pass ~5 min in
         self.skip = set(x for x in os.environ.get("SKIP_QUOTES", "").split() if x)
 
@@ -436,6 +442,7 @@ class Sync:
         give or take punctuation/LLC (several: the owned, oldest one), then the
         broker's email domain. With create, a broker missing from Twenty is added
         as a London Partner (never one on the never-push blocklist)."""
+        pname = PARTNER_ALIAS.get(pname.strip().lower(), pname)
         exact = [f for f in self.firms_by_id.values() if (f.get("name") or "").strip().lower() == pname.strip().lower()]
         c = exact or self.firms_by_name.get(norm(pname)) or []
         if c:
@@ -446,7 +453,7 @@ class Sync:
             hit = [f for f in self.firms_by_id.values() if host((f.get("domainName") or {}).get("primaryLinkUrl")) == d]
             if hit:
                 return sorted(hit, key=lambda f: (not f.get("partnerOwnerId"), f.get("createdAt") or ""))[0]
-        if not create or blocked(pname, doms[0] if doms else None):
+        if not create or self.no_create or blocked(pname, doms[0] if doms else None):
             return None
         body = {"name": pname.strip(), "teamId": TEAM}
         if owner:
@@ -456,11 +463,19 @@ class Sync:
         if DRY:
             log("   would create Partner" + ((" " + pname) if VERBOSE else ""))
             return None
-        try:
-            f = self.tw.http("brokerFirms", "POST", body)["data"]["createBrokerFirm"]
-        except RuntimeError:
-            body.pop("domainName", None)  # domain already held by another team's Partner
-            f = self.tw.http("brokerFirms", "POST", body)["data"]["createBrokerFirm"]
+        body.pop("partnerOwnerId", None)  # Twenty refuses Partner Owner from this key (403)
+        f = None
+        for b in (body, {k: v for k, v in body.items() if k != "domainName"}):  # domain may be another team's
+            try:
+                f = self.tw.http("brokerFirms", "POST", b)["data"]["createBrokerFirm"]
+                break
+            except RuntimeError as e:
+                if " 403" in str(e) or "PERMISSION" in str(e):
+                    self.no_create = True
+                    log("   Twenty refuses new Partners from this key; broker left unlinked")
+                    return None
+        if not f:
+            return None
         self.firms_by_id[f["id"]] = f
         self.firms_by_name.setdefault(norm(f["name"]), []).append(f)
         log("   created Partner" + ((" " + pname) if VERBOSE else ""))
@@ -534,7 +549,14 @@ class Sync:
         f1 = ex.submit(self._list, 2 if deep else 1, status="purchased", limit=100 if deep else 50)
         f2 = ex.submit(self._list, 3 if deep else 1, status="needs_review", limit=100)
         f3 = ex.submit(newest_list)
+        # London brokers not filed under the London parent in Atlas (e.g. Firebird): whole book, London kept
+        f4 = ex.submit(self._list, 1, scoped=False, status="purchased", limit=50)
+        f5 = ex.submit(self._list, 1, scoped=False, status="needs_review", limit=100)
         bought, rev, newest = f1.result(), f2.result(), f3.result()
+        for q in f4.result():
+            bought.append(q)
+        extra_rev = f5.result()
+        rev = rev + [q for q in extra_rev if q["quote_number"] not in {r["quote_number"] for r in rev}]
         for q in bought:
             out[q["quote_number"]] = q
         if "needs_review" in self.slow:
@@ -815,6 +837,10 @@ class Sync:
                     body["closeDate"] = e + "T12:00:00.000Z"
             if o.get("submitted") is None:
                 body["submitted"] = True
+            if not o.get("brokerFirmId") and not body.get("brokerFirmId") and want.get("atlasPartnerName"):
+                self.st.setdefault("nofirm", {})[qn] = time.time()
+            else:
+                self.st.get("nofirm", {}).pop(qn, None)
             if body:
                 self.tw.patch(o["id"], body)
                 return "updated:" + ",".join(sorted(body))
@@ -952,7 +978,10 @@ class Sync:
             # bound but payment not settled (ACH clearing): re-read every 30 min, not every tick
             waiting_pay = (q.get("status") == "purchased" and not pend.get("done")
                            and time.time() - pend.get("checked", 0) > 1800)
-            if self.st["fp"].get(qn) != fp or qn in self.st["missing"] or waiting_pay:
+            nofirm = time.time() - self.st.get("nofirm", {}).get(qn, time.time()) > 1800
+            if nofirm:
+                self.st["nofirm"][qn] = time.time()
+            if self.st["fp"].get(qn) != fp or qn in self.st["missing"] or waiting_pay or nofirm:
                 urgent = qn not in self.st["has_deal"] or (qn in self.st["fp"] and self.st["fp"][qn] != fp)
                 todo.append(((not urgent, q.get("status") != "purchased"), q.get("created_at") or "", qn, q, fp))
         # quotes with no deal yet or a status change first, binds before quotes, newest first;
