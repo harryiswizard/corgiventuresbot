@@ -1360,6 +1360,7 @@ COMMANDS = [
     ("september", "September 2026"),
     ("october", "October 2026"),
     ("november", "November 2026"),
+    ("december", "December 2026 (so far)"),
     ("quotes", "Who has sent quotes: rep leaderboard"),
     ("closed", "Submissions and closed won leaderboards"),
     ("bymonth", "Book growth month by month"),
