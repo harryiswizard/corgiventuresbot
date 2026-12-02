@@ -1357,6 +1357,9 @@ COMMANDS = [
     ("yesterday", "Yesterday's full day"),
     ("lastweek", "Last full week (Mon-Sun)"),
     ("lastmonth", "Last full month"),
+    ("september", "September 2026"),
+    ("october", "October 2026"),
+    ("november", "November 2026"),
     ("quotes", "Who has sent quotes: rep leaderboard"),
     ("closed", "Submissions and closed won leaderboards"),
     ("bymonth", "Book growth month by month"),
@@ -1582,8 +1585,13 @@ def cmd_appointed(cfg, caches):
     return "\n".join(lines)
 
 
+MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july",
+               "august", "september", "october", "november", "december"]
+# /september and /sep both work, for any month (most recent one started).
+MONTH_CMDS = {f"/{n}": n for n in MONTH_NAMES} | {f"/{n[:3]}": n for n in MONTH_NAMES}
+
 SLOW_COMMANDS = {"/daily", "/today", "/weekly", "/week", "/monthly", "/month",
-                 "/yesterday", "/lastweek", "/lastmonth",
+                 "/yesterday", "/lastweek", "/lastmonth", *MONTH_CMDS,
                  "/quotes", "/leaderboard", "/closed", "/won",
                  "/bymonth", "/broker", "/brokers", "/appointed"}
 
@@ -1612,6 +1620,9 @@ def handle_command(text, chat_id, cfg, tg, state, caches, thread_id=None):
             send(tg, reports.report(cfg, "weekly", caches, previous=True), chat_id, thread_id)
         elif cmd == "/lastmonth":
             send(tg, reports.report(cfg, "monthly", caches, previous=True), chat_id, thread_id)
+        elif cmd in MONTH_CMDS:
+            send(tg, reports.report(cfg, "monthly", caches, month=MONTH_CMDS[cmd]),
+                 chat_id, thread_id)
         elif cmd in ("/quotes", "/leaderboard"):
             send_long(tg, cmd_quotes(cfg, caches), chat_id, thread_id)
         elif cmd in ("/closed", "/won"):

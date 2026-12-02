@@ -314,16 +314,43 @@ def quotes_section(cfg, start, end, by_id, caches, sent_evs):
             + leaderboard(tally, rep_value, limit=len(tally)))
 
 
-def report(cfg, period, caches=None, previous=False):
-    start, end, title = window(cfg, period, previous)
+def month_window(cfg, name):
+    """(start, end, title) for a named calendar month, e.g. "september": the
+    most recent one that has started (this month counts, up to now)."""
+    tz = _tz(cfg)
+    now = datetime.now(tz)
+    m = MONTHS.index(name[:3].lower()) + 1
+    y = now.year if m <= now.month else now.year - 1
+    start = datetime(y, m, 1, tzinfo=tz)
+    end = datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=tz)
+    return start, min(end, now), start.strftime("%B %Y")
+
+
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun",
+          "jul", "aug", "sep", "oct", "nov", "dec"]
+
+
+def report(cfg, period, caches=None, previous=False, month=None):
+    if month:
+        # A named month is a closed window like /lastmonth (the current month
+        # just ends at now).
+        period, previous = "monthly", True
+        start, end, title = month_window(cfg, month)
+    else:
+        start, end, title = window(cfg, period, previous)
     evs = load_events(cfg, start, end)
     appointed = [e for e in evs if e.get("kind") == "appointed"]
     unappointed = [e for e in evs if e.get("kind") == "unappointed"]
 
-    label = ({"daily": "Yesterday", "weekly": "Last week", "monthly": "Last month"}
+    label = "Month" if month else ({"daily": "Yesterday", "weekly": "Last week", "monthly": "Last month"}
              if previous else
              {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly"}).get(period, "Report")
     lines = [f"<b>{label} \u2014 {title}</b>"]
+    floor = cfg.get("history_since")
+    if month and floor and datetime.fromisoformat(floor) > start:
+        lines.append(f"<i>Quotes, stage moves and new deals only counted from "
+                     f"{datetime.fromisoformat(floor).strftime('%-d %b')} (Twenty "
+                     f"migration); closed won uses each deal's close date.</i>")
     # Short format (Harry 2026-11-18): everything except today's /daily.
     short = previous or period in ("weekly", "monthly")
     try:
