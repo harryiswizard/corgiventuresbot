@@ -417,6 +417,14 @@ def month_report(cfg, name, caches=None):
     L.append("")
     L.append(f"{OUTBOX} <b>Quotes sent: {len(q)}</b> \u00b7 {fmt_money(qv)}"
              + (f" \u00b7 {qch} vs {vs}" if qch else ""))
+    # Bind rate: deals won in the month against quotes sent in it, by count
+    # and by $ (premium added / quoted premium).
+    if q:
+        L.append(f"\U0001f3af <b>Bind rate: {len(cur) / len(q) * 100:.0f}%</b> of quotes "
+                 f"({len(cur)}/{len(q)}) \u00b7 "
+                 + (f"<b>{cur_v / qv * 100:.0f}%</b> of quoted $" if qv else "no quoted $"))
+    else:
+        L.append(f"\U0001f3af <b>Bind rate:</b> no quotes sent")
     L.append(f"{NEW} <b>New deals: {len(nd)}</b>"
              + (f" \u00b7 {nch} vs {vs}" if nch else ""))
     return "\n".join(L)
