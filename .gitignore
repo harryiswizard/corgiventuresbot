@@ -9,3 +9,4 @@ __pycache__/
 *.pyc
 state-re/
 logs-re/
+atlas_oauth.enc

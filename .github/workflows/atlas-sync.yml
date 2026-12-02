@@ -1,0 +1,73 @@
+name: atlas-sync
+
+# Backup Atlas -> Twenty deal sync for Corgi Ventures London (atlas_sync.py).
+# Reads Atlas through its MCP, signed in once (read-only scopes), and
+# checks for new or changed quotes every minute. Atlas's own CRM sync stays the
+# primary: this one never makes a second deal for a quote, only moves stages
+# forward and fills blank fields. Runs ~5h45m, saves state, then starts its own
+# successor; watchdog.yml restarts the chain if it breaks. Public repo: logs
+# carry counts and quote numbers only.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["atlas_sync.py", ".github/workflows/atlas-sync.yml"]
+
+concurrency:
+  group: atlas-sync
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write          # to dispatch the next run
+
+jobs:
+  sync:
+    if: vars.ES_BOT_ON_GITHUB == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: atlas_sync.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: atlas-sync-state-v1-${{ github.run_id }}
+          restore-keys: atlas-sync-state-v1-
+
+      - name: Sync every minute
+        env:
+          # Seed only: the renewed sign-in lives in the cached state dir after the first run.
+          ATLAS_OAUTH: ${{ secrets.ATLAS_OAUTH }}
+          TWENTY_TOKEN: ${{ secrets.TWENTY_TOKEN_LONDON }}
+          # Harry DM if the Atlas sign-in is ever refused.
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ALERT_CHAT_ID: "5680104831"
+          TWENTY_BASE: "https://corgi-ventures.crm.corgiinsure.com"
+          TWENTY_TEAM_ID: "7f2f3692-04aa-4eec-8d16-7cce0ff6cbf2"
+          # Quotes never to touch (Harry's deliberate Closed Lost / known dupes).
+          SKIP_QUOTES: ${{ vars.ATLAS_SYNC_SKIP }}
+          RUN_SECONDS: "20400"
+          TICK_SECONDS: "60"
+        run: python3 atlas_sync.py
+
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: atlas-sync-state-v1-${{ github.run_id }}
+
+      - name: Start the next run
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run atlas-sync.yml --repo ${{ github.repository }} --ref main
