@@ -385,6 +385,7 @@ def month_report(cfg, name, caches=None):
     pavg = prev_v / len(prev) if prev else 0
     L.append(f"   Avg deal {fmt_money(avg)}" + (f" ({vs} {fmt_money(pavg)})" if prev else ""))
     growth = f" \u00b7 {UP}{cur_v / book_before * 100:.0f}% in the month" if book_before and cur_v else ""
+    L.append("")
     L.append(f"\U0001f4c8 <b>Book: {fmt_money(book_after)}</b>{growth}")
     L.append(f"   {fmt_money(book_before)} at the start of {start.strftime('%B')}")
 
