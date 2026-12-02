@@ -1622,7 +1622,7 @@ def handle_command(text, chat_id, cfg, tg, state, caches, thread_id=None):
         elif cmd == "/lastmonth":
             send(tg, reports.report(cfg, "monthly", caches, previous=True), chat_id, thread_id)
         elif cmd in MONTH_CMDS:
-            send(tg, reports.report(cfg, "monthly", caches, month=MONTH_CMDS[cmd]),
+            send(tg, reports.month_report(cfg, MONTH_CMDS[cmd], caches),
                  chat_id, thread_id)
         elif cmd in ("/quotes", "/leaderboard"):
             send_long(tg, cmd_quotes(cfg, caches), chat_id, thread_id)
