@@ -314,137 +314,35 @@ def quotes_section(cfg, start, end, by_id, caches, sent_evs):
             + leaderboard(tally, rep_value, limit=len(tally)))
 
 
-def _month_start(y, m, tz):
-    while m < 1:
-        y, m = y - 1, m + 12
-    while m > 12:
-        y, m = y + 1, m - 12
-    return datetime(y, m, 1, tzinfo=tz)
-
-
-def _pct(cur, prev):
-    """'▲12%' / '▼8%' change, or '' when there is nothing to compare with."""
-    if not prev:
-        return ""
-    d = (cur - prev) / prev * 100
-    return f"{UP if d >= 0 else DOWN}{abs(d):.0f}%"
-
-
-UP, DOWN = "\u25b2", "\u25bc"
-
-
-def month_report(cfg, name, caches=None):
-    """/september, /october …: one fixed layout for every month — premium
-    added (Closed Won by Close date, else created date: the same rule as
-    /bymonth, so the numbers match), growth on the prior month and on the
-    book, per rep, then quotes sent and new deals. The month in progress is
-    compared with the same days of the prior month."""
-    import bot
+def month_window(cfg, name):
+    """(start, end, title) for a named calendar month, e.g. "september": the
+    most recent one that has started (this month counts, up to now)."""
     tz = _tz(cfg)
     now = datetime.now(tz)
-    mi = MONTHS.index(name[:3].lower()) + 1
-    y = now.year if mi <= now.month else now.year - 1
-    start = _month_start(y, mi, tz)
-    full_end = _month_start(y, mi + 1, tz)
-    current = full_end > now
-    end = now if current else full_end
-    pstart = _month_start(y, mi - 1, tz)
-    pend = min(pstart + (end - start), start) if current else start
-    pname = pstart.strftime("%B")
-    vs = f"1\u2013{pend.day} {pstart.strftime('%b')}" if current else pname
-
-    counts, total, values, by_id = snapshot(cfg)
-    ctx = bot.build_ctx(list(by_id.values()), caches or ({}, {}))
-    wins = []
-    for o in by_id.values():
-        if not _watched(o, cfg) or o.get("stage") != "CLOSED_WON" or bot.hidden(o):
-            continue
-        when = bot.parse_iso(o.get("closeDate")) or bot.parse_iso(o.get("createdAt"))
-        if when:
-            wins.append((when.astimezone(tz) if tz else when, o))
-
-    def won_in(a, b):
-        return [o for w, o in wins if a <= w < b]
-
-    def money(os_):
-        return sum(amount_value(o.get("amount")) or 0.0 for o in os_)
-
-    cur, prev = won_in(start, end), won_in(pstart, pend)
-    cur_v, prev_v = money(cur), money(prev)
-    book_before = money([o for w, o in wins if w < start])
-    book_after = book_before + cur_v
-
-    title = start.strftime("%B %Y") + (" (so far)" if current else "")
-    L = [f"\U0001f4c5 <b>{title}</b>", ""]
-    L.append(f"\U0001f4b0 <b>Premium added: {fmt_money(cur_v)}</b> \u00b7 {len(cur)} deal{'s' if len(cur) != 1 else ''}")
-    if prev_v:
-        L.append(f"   {_pct(cur_v, prev_v)} vs {vs} ({fmt_money(prev_v)} \u00b7 {len(prev)})")
-    else:
-        L.append(f"   Nothing closed in {vs}")
-    avg = cur_v / len(cur) if cur else 0
-    pavg = prev_v / len(prev) if prev else 0
-    L.append(f"   Avg deal {fmt_money(avg)}" + (f" ({vs} {fmt_money(pavg)})" if prev else ""))
-    growth = f" \u00b7 {UP}{cur_v / book_before * 100:.0f}% in the month" if book_before and cur_v else ""
-    L.append(f"\U0001f4c8 <b>Book: {fmt_money(book_after)}</b>{growth}")
-    L.append(f"   {fmt_money(book_before)} at the start of {start.strftime('%B')}")
-
-    # Per rep: premium added, with the change on the prior (same-span) month.
-    reps, prev_reps = {}, {}
-    for o in cur:
-        r = bot.rep_of(ctx, o)
-        n, v = reps.get(r, (0, 0.0))
-        reps[r] = (n + 1, v + (amount_value(o.get("amount")) or 0.0))
-    for o in prev:
-        r = bot.rep_of(ctx, o)
-        prev_reps[r] = prev_reps.get(r, 0.0) + (amount_value(o.get("amount")) or 0.0)
-    L.append("")
-    L.append("\U0001f3c6 <b>Premium by rep</b>")
-    if not reps:
-        L.append("   None")
-    medals = ["\U0001f947", "\U0001f948", "\U0001f949"]
-    for i, (r, (n, v)) in enumerate(sorted(reps.items(), key=lambda kv: (-kv[1][1], -kv[1][0]))):
-        badge = medals[i] if i < 3 else f"{i + 1}."
-        ch = _pct(v, prev_reps.get(r))
-        tail = f" \u00b7 {ch}" if ch else (" \u00b7 new" if prev else "")
-        L.append(f"   {badge} {html.escape(r)} \u2014 <b>{fmt_money(v)}</b> \u00b7 {n}{tail}")
-
-    # Quotes and new deals come from the Twenty timeline, which only runs from
-    # history_since (the 7 Oct migration): say so instead of showing zeros.
-    floor = cfg.get("history_since")
-    floor = datetime.fromisoformat(floor) if floor else None
-    L.append("")
-    if floor and end <= floor:
-        L.append(f"{OUTBOX} <b>Quotes sent:</b> not tracked before {floor.strftime('%-d %b')}")
-        L.append(f"{NEW} <b>New deals:</b> not tracked before {floor.strftime('%-d %b')}")
-    else:
-        partial = floor and start < floor
-        note = f" (from {floor.strftime('%-d %b')})" if partial else ""
-        q = quotes_sent(cfg, start, end, by_id)
-        nd = new_deals(cfg, start, end, by_id)
-        if partial or (floor and pstart < floor):
-            qch = nch = ""        # prior month not tracked in full: no % change
-        else:
-            qch = _pct(len(q), len(quotes_sent(cfg, pstart, pend, by_id)))
-            nch = _pct(len(nd), len(new_deals(cfg, pstart, pend, by_id)))
-        qv = sum(amount_value(o.get("amount")) or 0.0 for o, _ in q)
-        L.append(f"{OUTBOX} <b>Quotes sent: {len(q)}</b> \u00b7 {fmt_money(qv)}"
-                 + (f" \u00b7 {qch} vs {vs}" if qch else "") + note)
-        L.append(f"{NEW} <b>New deals: {len(nd)}</b>"
-                 + (f" \u00b7 {nch} vs {vs}" if nch else "") + note)
-    return "\n".join(L)
+    m = MONTHS.index(name[:3].lower()) + 1
+    y = now.year if m <= now.month else now.year - 1
+    start = datetime(y, m, 1, tzinfo=tz)
+    end = datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=tz)
+    return start, min(end, now), start.strftime("%B %Y")
 
 
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun",
           "jul", "aug", "sep", "oct", "nov", "dec"]
 
 
-def report(cfg, period, caches=None, previous=False):
-    start, end, title = window(cfg, period, previous)
+def report(cfg, period, caches=None, previous=False, month=None):
+    if month:
+        # A named month is a closed window like /lastmonth (the current month
+        # just ends at now).
+        period, previous = "monthly", True
+        start, end, title = month_window(cfg, month)
+    else:
+        start, end, title = window(cfg, period, previous)
     evs = load_events(cfg, start, end)
     appointed = [e for e in evs if e.get("kind") == "appointed"]
     unappointed = [e for e in evs if e.get("kind") == "unappointed"]
 
-    label = ({"daily": "Yesterday", "weekly": "Last week", "monthly": "Last month"}
+    label = "Month" if month else ({"daily": "Yesterday", "weekly": "Last week", "monthly": "Last month"}
              if previous else
              {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly"}).get(period, "Report")
     lines = [f"<b>{label} \u2014 {title}</b>"]
