@@ -337,6 +337,7 @@ class Sync:
         self.partners, self.partner_at = {}, 0
         self.pdetail = {}
         self.members, self.firms_by_name, self.lookup_at = {}, {}, 0
+        self.firms_by_id = {}
         self.cancel_at = time.time() - 1500  # first cancellation pass ~5 min in
         self.skip = set(x for x in os.environ.get("SKIP_QUOTES", "").split() if x)
 
@@ -381,6 +382,7 @@ class Sync:
             for f in firms:
                 by.setdefault(norm(f["name"]), []).append(f)
             self.firms_by_name, self.lookup_at = by, t
+            self.firms_by_id = {f["id"]: f for f in firms}
 
     def partner_info(self, pid):
         d = self.pdetail.get(pid)
@@ -687,6 +689,10 @@ class Sync:
             o = live[0]
             self.st["has_deal"][qn] = 1
             want, q2, pols = self.desired(q, o)
+            # the deal's own Partner decides the owner first (deal owner = Partner Owner)
+            po = (self.firms_by_id.get(o.get("brokerFirmId")) or {}).get("partnerOwnerId")
+            if po:
+                want["ownerId"] = po
             body = {}
             cur = o.get("stage")
             if fill_only:
