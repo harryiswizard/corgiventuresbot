@@ -415,7 +415,19 @@ class Sync:
         if t - self.lookup_at > 1800 or not self.members:
             ms = self.tw.http("workspaceMembers?limit=200")["data"]["workspaceMembers"]
             self.members = {(m["name"]["firstName"] + " " + m["name"]["lastName"]).strip().lower(): m["id"] for m in ms}
-            firms = self.tw.all("brokerFirms", "teamId[eq]:%s" % TEAM)
+            try:
+                firms = self.tw.all("brokerFirms", "teamId[eq]:%s" % TEAM)
+            except RuntimeError as e:
+                # key without Partner read (2026-12-03 new key): keep filling every other field
+                if " 403" not in str(e):
+                    raise
+                self.no_create = True  # can't see existing Partners: never create (would duplicate)
+                if not getattr(self, "firm_alerted", False):
+                    self.firm_alerted = True
+                    log("Partners unreadable (403): syncing without Partner linking")
+                    alert("Atlas → Twenty sync: the Twenty key can't read Partners (403). "
+                          "Deals still sync, but Partner and Partner-Owner fill is off until the key's role gets Partners access.")
+                firms = list(getattr(self, "firms_by_id", {}).values())
             by = {}
             for f in firms:
                 by.setdefault(norm(f["name"]), []).append(f)
