@@ -1073,7 +1073,12 @@ def main():
             seen, todo, res = s.tick(deep)
             log("tick", n, "deep" if deep else "", "| quotes", seen, "| slow lists", s.slow or "-", "| changed", todo, "|", res or "nothing to do", "| twenty writes", s.tw.writes)
         except Exception as e:  # keep the loop alive; next tick retries
-            log("tick", n, "failed:", type(e).__name__, str(e)[:120] if VERBOSE else "")
+            # error text carries tool/path/status codes; quoted bits (could be names) are masked
+            msg = str(e)[:160] if VERBOSE else re.sub(r'"[^"]*"|\'[^\']*\'', '"…"', str(e))[:160]
+            log("tick", n, "failed:", type(e).__name__, msg)
+            if not VERBOSE and n < 3:
+                import traceback
+                log("  at", " <- ".join("%s:%s" % (f.name, f.lineno) for f in reversed(traceback.extract_tb(e.__traceback__))))
         n += 1
         if time.time() + every > end:
             break
