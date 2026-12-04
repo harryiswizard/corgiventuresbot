@@ -58,6 +58,9 @@ COVER = [  # Atlas line slug fragment -> Twenty coveragesRequested option
     ("landlord-rental-dwelling", "LANDLORDS_INSURANCE_DP3"), ("community-association", "HOA_COA"), ("crime", "CRIME_FIDELITY"),
     ("hired-and-non-owned-auto", "COMMERCIAL_AUTO"), ("commercial-auto", "COMMERCIAL_AUTO"), ("medical-professional", "MEDICAL_MALPRACTICE"),
     ("med-malpractice", "MEDICAL_MALPRACTICE"),
+    ("earthquake", "COMMERCIAL_PROPERTY"), ("owners-interest", "GL"),
+    ("cannabis", "GL"), ("workers-comp", "WORKERS_COMPENSATION"), ("pollution", "POLLUTION_ENVIRONMENTAL"),
+    ("cargo", "MOTOR_TRUCK_CARGO"), ("garage", "GARAGEKEEPERS"), ("business-income", "BUSINESS_INCOME"),
 ]
 STATES = set("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split())
 # Atlas partner name -> its Partner's name in Twenty, where the two differ
@@ -646,7 +649,7 @@ class Sync:
             prod = cb0 if (cb0.get("email") or "").lower().split("@")[-1] not in GENERIC and \
                 not (cb0.get("email") or "").lower().endswith(STAFF) else None
             # only real London brokers get a Partner made (not the house "Corgi Ventures MGA")
-            real = pid in self.partners and pid != ROOT_PARTNER
+            real = pid != ROOT_PARTNER and (pid in self.partners or o is not None)  # o = a London deal already
             firm = self.firm_for(pname, mails, create=real, owner=atlas_owner, producer=prod) if real or pid != ROOT_PARTNER else None
         elif o is not None and o.get("brokerFirmId"):
             firm = self.firms_by_id.get(o["brokerFirmId"])
@@ -687,10 +690,12 @@ class Sync:
             d["enteredQuotedAt"] = q["quoted_at"]
         cov = []
         for slug in q.get("coverage_slugs") or []:
-            for frag, opt in COVER:
-                if frag in slug and opt not in cov:
-                    cov.append(opt)
-                    break
+            hit = next((opt for frag, opt in COVER if frag in slug), None)
+            if not hit:  # a line not mapped yet: never leave Coverages blank
+                hit = "COMMERCIAL_PROPERTY" if "property" in slug else "GL"
+                log("   unmapped Atlas line", slug, "->", hit)
+            if hit not in cov:
+                cov.append(hit)
         if cov:
             d["coveragesRequested"] = cov
         if q.get("coverage_slugs"):
@@ -805,7 +810,7 @@ class Sync:
         stage move, so old deals don't set off a burst of Telegram cards."""
         qn = q["quote_number"]
         stage = STAGE_OF.get(q.get("status"))
-        if not stage or qn in self.skip:
+        if qn in self.skip or (not stage and not fill_only):
             return "skip"
         live, dead = self.deals_for(qn)
         if not live and dead:
@@ -1005,10 +1010,10 @@ class Sync:
             except LookupError:
                 pass
         rank = {"purchased": 3, "quoted": 2, "needs_review": 1}
-        got = [g for g in got if g.get("status") in rank and g.get("live_mode", True)]
+        got = [g for g in got if g.get("live_mode", True)]  # drafts too: insured/partner/state still fill
         r = "no-quote"
         if got:
-            best = max(got, key=lambda g: (rank[g["status"]], g.get("created_at") or ""))
+            best = max(got, key=lambda g: (rank.get(g.get("status"), 0), g.get("created_at") or ""))
             r = self.process(best, None, fill_only=True)
         self.st["backfilled"][deal_id] = time.time()
         return r
