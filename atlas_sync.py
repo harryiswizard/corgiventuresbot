@@ -941,6 +941,45 @@ class Sync:
             self.save()
         return n
 
+    GAP_ALL = ("ownerId", "brokerFirmId", "atlasPartnerName", "insuredName", "insuredState", "policyType", "coveragesRequested")
+    GAP_PRICED = ("amount", "atlasBasePremium", "atlasQuotedAt")
+    GAP_WON = ("policyEffectiveDate", "paymentPlan", "policyNumber", "boundAt")
+
+    def gap_sweep(self):
+        """Safety net (2026-12-04, Harry: fields must always come over from Atlas).
+        Every 10 min: London deals from the last 45 days still missing a field Atlas
+        holds go to the FRONT of the backfill queue, whatever the fingerprint or
+        weekly backfill say. A deal is retried every 30 min (6h after 6 tries)."""
+        since = (now() - dt.timedelta(days=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        deals = self.tw.all("opportunities", "and(teamId[eq]:%s,createdAt[gte]:%s)" % (TEAM, since))
+        tries = self.st.setdefault("gap_try", {})
+        front, gaps = [], 0
+        for o in deals:
+            qns = re.findall(r"\b[A-Z0-9]{8}\b", o.get("atlasQuoteNumbers") or "")
+            st = o.get("stage")
+            if not qns or st not in RANK or any(q in self.skip for q in qns):
+                continue
+            keys = self.GAP_ALL + (self.GAP_PRICED if st in ("QUOTED", "CLOSED_WON") else ()) + \
+                (self.GAP_WON if st == "CLOSED_WON" else ())
+            miss = [k for k in keys if k in o and blank(o.get(k))]
+            if not miss:
+                tries.pop(o["id"], None)
+                continue
+            gaps += 1
+            n, last = tries.get(o["id"], [0, 0])
+            if time.time() - last < (1800 if n < 6 else 6 * 3600):
+                continue
+            tries[o["id"]] = [n + 1, time.time()]
+            front.append((o["id"], qns))
+            if n >= 2:
+                log("   gap", qns[-1], "still blank after", n, "tries:", ",".join(miss))
+        self.gap_ids = {i: q[-1] for i, q in front}
+        if front:
+            ids = {i for i, _ in front}
+            self.queue = front + [x for x in getattr(self, "queue", []) if x[0] not in ids]
+        self.gap_at = time.time()
+        return gaps, len(front)
+
     def load_backfill(self):
         """Every London deal with an Atlas quote number, not filled in the last week:
         worked through in the time the live checks leave free. Won deals first."""
@@ -1036,6 +1075,12 @@ class Sync:
                 self.load_backfill()
             except RuntimeError:
                 self.queue = []
+        if time.time() - getattr(self, "gap_at", 0) > 600:
+            try:
+                g = self.gap_sweep()
+                log("   gap sweep: %d deals with blanks, %d queued" % g)
+            except RuntimeError as e:
+                log("   gap sweep failed:", str(e).split(" -> ")[0][:80])
         bf = {}
         blk = threading.Lock()
 
@@ -1054,6 +1099,8 @@ class Sync:
                 with rlock:
                     k = r.split(":")[0]
                     bf[k] = bf.get(k, 0) + 1
+                    if deal_id in getattr(self, "gap_ids", {}):
+                        log("   gap", self.gap_ids.pop(deal_id), r)
                 self.save()
         if time.time() < stop - 8:
             list(self.wpool.map(back, range(WORKERS)))
