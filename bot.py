@@ -587,19 +587,16 @@ def card(cfg, opp, ctx, headline, updated_label, stage=None, transition=None):
     elif amt:
         lines.append(f"\U0001f4b0 Amount: <b>{amt}</b>")
 
-    eff = effective_date(opp, stage)
-    lines.append(f"\U0001f5d3 Effective Date: <b>{eff}</b>" if eff
-                 else "\U0001f5d3 Effective Date: <i>not set in Twenty</i>")
-
     people = []
     owner = deal_owner(ctx, opp)
     people.append(f"\U0001f468‍\U0001f4bc Deal Owner: <b>{esc(owner)}</b>{tg_tag(owner)}" if owner
                   else "\U0001f468‍\U0001f4bc Deal Owner: <i>not set in Twenty</i>")
     lines += [""] + people
 
-    close = fmt_time(opp.get("closeDate"), cfg)
-    if close:
-        lines += ["", f"\U0001f4c5 Close Date: {close}"]
+    # Effective date sits where Close Date used to (Harry 12-05: no Close Date on cards).
+    eff = effective_date(opp, stage)
+    lines += ["", f"\U0001f4c5 Effective Date: <b>{eff}</b>" if eff
+              else "\U0001f4c5 Effective Date: <i>not set in Twenty</i>"]
 
     lines += ["", atlas_link_line(cfg, opp)]
     return "\n".join(lines)
