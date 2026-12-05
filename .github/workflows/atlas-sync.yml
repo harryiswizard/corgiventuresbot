@@ -13,9 +13,12 @@ on:
     branches: [main]
     paths: ["atlas_sync.py", "blocklist_hashes.json", ".github/workflows/atlas-sync.yml"]
 
+# Never cancel a live run: the Atlas refresh token rotates on every use, and a
+# cancelled run's newest token was lost when its successor restored the cache
+# first (12-05 sign-in refused, 400). A new run waits for the live one to finish.
 concurrency:
   group: atlas-sync
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
