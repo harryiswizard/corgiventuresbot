@@ -1374,7 +1374,7 @@ COMMANDS = [
     ("closed", "Submissions and closed won leaderboards"),
     ("bymonth", "Book growth month by month"),
     ("broker", "Top producing Partners by closed won"),
-    ("appointed", "Appointed agencies per rep: producing / closed / inactive"),
+    ("appointed", "Appointed agencies per rep: producing / closed"),
 ]
 _BOT_NAME = html.escape(load_config().get("bot_label") or "E&S")
 HELP = ("<b>Twenty deal bot</b>\n"
@@ -1543,6 +1543,8 @@ def cmd_broker(cfg, caches):
         if not cid:
             no_partner += 1
             continue
+        if partner_deactivated(company_field(o, ctx, "name"), company_field(o, ctx, "partnerStatus")):
+            continue
         won_n[cid] = won_n.get(cid, 0) + 1
         won_v[cid] = won_v.get(cid, 0.0) + (amount_value(o.get("amount")) or 0.0)
         names[cid] = (company_field(o, ctx, "name") or "").strip() or "(unnamed Partner)"
@@ -1559,12 +1561,24 @@ def cmd_broker(cfg, caches):
     return "\n".join(lines)
 
 
+def partner_deactivated(name, status=None):
+    """Partner deactivated in Atlas (config hash list) or INACTIVE in Twenty:
+    never shown on the bot (Harry 2026-12-07)."""
+    if status == "INACTIVE":
+        return True
+    import hashlib
+    key = re.sub(r"[^a-z0-9]", "", (name or "").lower())
+    return bool(key) and hashlib.sha256(key.encode()).hexdigest() in set(
+        load_config().get("deactivated_partner_hashes") or [])
+
+
 def appointed_book(cfg, caches):
-    """{Partner Owner: {"producing", "closed", "inactive"}} live from Twenty:
-    London Partners marked Appointed, in Harry's three stages (2026-12-07):
-    Producing = 1+ Closed Won deal, Closed = appointed but nothing won yet,
-    Inactive = partnerStatus INACTIVE (deactivated in Atlas)."""
-    firms = [r for r in _APPTS.fresh() if r.get("appointed")]
+    """{Partner Owner: {"producing", "closed"}} live from Twenty: London
+    Partners marked Appointed. Producing = 1+ Closed Won deal, Closed =
+    appointed, nothing won yet. Deactivated Partners (Twenty INACTIVE or
+    deactivated in Atlas) are left out entirely (Harry 2026-12-07)."""
+    firms = [r for r in _APPTS.fresh() if r.get("appointed")
+             and not partner_deactivated(r.get("name"), r.get("partnerStatus"))]
     won = {o.get("brokerFirmId") or o.get("companyId") for o in live_opportunities()
            if watched(o, cfg) and not hidden(o) and o.get("stage") == "CLOSED_WON"}
     ctx = build_ctx([], caches)
@@ -1574,30 +1588,25 @@ def appointed_book(cfg, caches):
         rep = member(ctx, r.get("partnerOwnerId")) or "Unassigned"
         if rep_hidden(rep) or any(h in rep.lower() for h in skip):
             continue
-        row = rows.setdefault(rep, {"producing": 0, "closed": 0, "inactive": 0})
-        if r.get("partnerStatus") == "INACTIVE":
-            row["inactive"] += 1
-        elif r["id"] in won:
-            row["producing"] += 1
-        else:
-            row["closed"] += 1
+        row = rows.setdefault(rep, {"producing": 0, "closed": 0})
+        row["producing" if r["id"] in won else "closed"] += 1
     return rows
 
 
 def cmd_appointed(cfg, caches):
-    """Appointed agencies per Partner Owner: Producing / Closed / Inactive (live Twenty)."""
+    """Appointed agencies per Partner Owner: Producing / Closed (live Twenty)."""
     rows = appointed_book(cfg, caches)
-    tot = {k: sum(v[k] for v in rows.values()) for k in ("producing", "closed", "inactive")}
-    n_act = tot["producing"] + tot["closed"]
-    lines = [f"\U0001f91d <b>Appointed agencies \u2014 {n_act}</b>",
-             f"{tot['producing']} producing \u00b7 {tot['closed']} closed \u00b7 {tot['inactive']} inactive", ""]
+    tp = sum(v["producing"] for v in rows.values())
+    tc = sum(v["closed"] for v in rows.values())
+    lines = [f"\U0001f91d <b>Appointed agencies \u2014 {tp + tc}</b>",
+             f"{tp} producing \u00b7 {tc} closed", ""]
     act = {k: v["producing"] + v["closed"] for k, v in rows.items()}
     ranked = sorted(rows, key=lambda k: (-act[k], -rows[k]["producing"], k))
     for i, rep in enumerate(ranked):
         badge = MEDALS[i] if i < len(MEDALS) else f"{i + 1}."
         v = rows[rep]
         lines.append(f"{badge} {esc(rep)} \u2014 <b>{act[rep]}</b>")
-        lines.append(f"   {v['producing']} producing \u00b7 {v['closed']} closed \u00b7 {v['inactive']} inactive")
+        lines.append(f"   {v['producing']} producing \u00b7 {v['closed']} closed")
     return "\n".join(lines)
 
 
