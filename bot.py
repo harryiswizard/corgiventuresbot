@@ -1374,7 +1374,7 @@ COMMANDS = [
     ("closed", "Submissions and closed won leaderboards"),
     ("bymonth", "Book growth month by month"),
     ("broker", "Top producing Partners by closed won"),
-    ("appointed", "Appointed agencies per rep: producing vs not"),
+    ("appointed", "Appointed agencies per rep: producing / closed / inactive"),
 ]
 _BOT_NAME = html.escape(load_config().get("bot_label") or "E&S")
 HELP = ("<b>Twenty deal bot</b>\n"
@@ -1389,7 +1389,7 @@ def won_first(order):
 
 def appointments_line(cfg, caches):
     """Appointed agencies: the running total, and how many this week and month."""
-    total = sum(v["total"] for v in appointed_book(cfg, caches).values())
+    total = sum(v["producing"] + v["closed"] for v in appointed_book(cfg, caches).values())
 
     import reports
     recent = {"weekly": 0, "monthly": 0}
@@ -1560,10 +1560,11 @@ def cmd_broker(cfg, caches):
 
 
 def appointed_book(cfg, caches):
-    """{Partner Owner: {"total", "producing"}} live from Twenty: London Partners
-    marked Appointed and not Inactive. Producing = 1+ Closed Won deal."""
-    firms = [r for r in _APPTS.fresh()
-             if r.get("appointed") and r.get("partnerStatus") != "INACTIVE"]
+    """{Partner Owner: {"producing", "closed", "inactive"}} live from Twenty:
+    London Partners marked Appointed, in Harry's three stages (2026-12-07):
+    Producing = 1+ Closed Won deal, Closed = appointed but nothing won yet,
+    Inactive = partnerStatus INACTIVE (deactivated in Atlas)."""
+    firms = [r for r in _APPTS.fresh() if r.get("appointed")]
     won = {o.get("brokerFirmId") or o.get("companyId") for o in live_opportunities()
            if watched(o, cfg) and not hidden(o) and o.get("stage") == "CLOSED_WON"}
     ctx = build_ctx([], caches)
@@ -1573,25 +1574,30 @@ def appointed_book(cfg, caches):
         rep = member(ctx, r.get("partnerOwnerId")) or "Unassigned"
         if rep_hidden(rep) or any(h in rep.lower() for h in skip):
             continue
-        row = rows.setdefault(rep, {"total": 0, "producing": 0})
-        row["total"] += 1
-        row["producing"] += r["id"] in won
+        row = rows.setdefault(rep, {"producing": 0, "closed": 0, "inactive": 0})
+        if r.get("partnerStatus") == "INACTIVE":
+            row["inactive"] += 1
+        elif r["id"] in won:
+            row["producing"] += 1
+        else:
+            row["closed"] += 1
     return rows
 
 
 def cmd_appointed(cfg, caches):
-    """Appointed agencies per Partner Owner: producing vs not (live Twenty)."""
+    """Appointed agencies per Partner Owner: Producing / Closed / Inactive (live Twenty)."""
     rows = appointed_book(cfg, caches)
-    n_all = sum(v["total"] for v in rows.values())
-    n_prod = sum(v["producing"] for v in rows.values())
-    lines = [f"\U0001f91d <b>Appointed agencies \u2014 {n_all}</b>",
-             f"{n_prod} producing \u00b7 {n_all - n_prod} not producing", ""]
-    ranked = sorted(rows, key=lambda k: (-rows[k]["total"], -rows[k]["producing"], k))
+    tot = {k: sum(v[k] for v in rows.values()) for k in ("producing", "closed", "inactive")}
+    n_act = tot["producing"] + tot["closed"]
+    lines = [f"\U0001f91d <b>Appointed agencies \u2014 {n_act}</b>",
+             f"{tot['producing']} producing \u00b7 {tot['closed']} closed \u00b7 {tot['inactive']} inactive", ""]
+    act = {k: v["producing"] + v["closed"] for k, v in rows.items()}
+    ranked = sorted(rows, key=lambda k: (-act[k], -rows[k]["producing"], k))
     for i, rep in enumerate(ranked):
         badge = MEDALS[i] if i < len(MEDALS) else f"{i + 1}."
-        t, p = rows[rep]["total"], rows[rep]["producing"]
-        lines.append(f"{badge} {esc(rep)} \u2014 <b>{t}</b>")
-        lines.append(f"   {p} producing \u00b7 {t - p} not")
+        v = rows[rep]
+        lines.append(f"{badge} {esc(rep)} \u2014 <b>{act[rep]}</b>")
+        lines.append(f"   {v['producing']} producing \u00b7 {v['closed']} closed \u00b7 {v['inactive']} inactive")
     return "\n".join(lines)
 
 
