@@ -35,7 +35,7 @@ TEAM = os.environ.get("TWENTY_TEAM_ID", "7f2f3692-04aa-4eec-8d16-7cce0ff6cbf2")
 DRY = os.environ.get("DRY_RUN") == "1"
 VERBOSE = os.environ.get("VERBOSE") == "1"
 STATE_FILE = os.environ.get("ATLAS_SYNC_STATE", "state/atlas_sync.json")
-GRACE_MIN = float(os.environ.get("CREATE_GRACE_MINUTES", "3"))  # let Atlas's own sync create first
+GRACE_MIN = float(os.environ.get("CREATE_GRACE_MINUTES", "0"))  # 0 = create at once; Atlas's own sync updates our deal, never dupes it
 MAX_PER_TICK = int(os.environ.get("MAX_PER_TICK", "25"))
 BUDGET = float(os.environ.get("TICK_BUDGET", "55"))  # seconds of work per tick
 WORKERS = int(os.environ.get("WORKERS", "4"))
@@ -366,7 +366,7 @@ class Sync:
         self.local = threading.local()
         self.slock = threading.Lock()
         # long-lived pools, so each thread keeps its MCP session between ticks
-        self.lpool = ThreadPoolExecutor(5)
+        self.lpool = ThreadPoolExecutor(6)
         self.wpool = ThreadPoolExecutor(WORKERS)
         self.st = {"fp": {}, "missing": {}, "uw": {}, "pay": {}, "cancel_done": [], "alerts": {}, "has_deal": {}, "review": {}}
         if os.path.exists(STATE_FILE):
@@ -567,6 +567,7 @@ class Sync:
         # London brokers not filed under the London parent in Atlas (e.g. Firebird): whole book, London kept
         f4 = ex.submit(self._list, 1, scoped=False, status="purchased", limit=50)
         f5 = ex.submit(self._list, 1, scoped=False, status="needs_review", limit=100)
+        f6 = ex.submit(self._list, 3 if deep else 1, status="quoted", limit=100 if deep else 50)
         bought, rev, newest = f1.result(), f2.result(), f3.result()
         for q in f4.result():
             bought.append(q)
@@ -577,6 +578,8 @@ class Sync:
         if "needs_review" in self.slow:
             rev = []  # don't treat every review quote as "left review"
         for q in rev:
+            out[q["quote_number"]] = q
+        for q in f6.result():
             out[q["quote_number"]] = q
         for q in newest:
             out.setdefault(q["quote_number"], q)
@@ -817,6 +820,8 @@ class Sync:
             if stage == "CLOSED_WON":
                 self.st["alerts"][qn] = "bound-but-deal-deleted"
             return "deleted"
+        if live or dead:
+            self.st["missing"].pop(qn, None)  # has a deal: stop re-working it every tick
         if live:
             o = live[0]
             self.st["has_deal"][qn] = 1
@@ -1052,7 +1057,7 @@ class Sync:
                 groups[k] = []
                 order.append(k)
             groups[k].append(item)
-        stop = time.time() + max(30.0, BUDGET - (time.time() - t0))
+        stop = time.time() + max(10.0, BUDGET - (time.time() - t0))
         rlock = threading.Lock()
 
         def run(k):
