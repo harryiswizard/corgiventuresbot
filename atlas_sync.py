@@ -637,6 +637,8 @@ class Sync:
         need_pol = bound and B("policyNumber", "boundAt", "policyExpirationDate", "atlasPolicyStatus")
         need_pay = bound and not pay.get("done") and (o is None or o.get("atlasPaymentPending") or
                                                       B("paymentMethod", "paymentPlan", "premiumCollected", "firstPaymentDate"))
+        if bound and o is not None and not need_pay and not pay.get("done"):
+            self.st["pay"].setdefault(qn, {})["done"] = True  # payment fields all set, nothing pending: stop re-checking every tick
         if (need_qget or need_pol) and "created_by" not in q:
             q = {**q, **self.a.call("quote_get", quote_number=qn)}
         d = {}
