@@ -368,7 +368,7 @@ class Sync:
         # long-lived pools, so each thread keeps its MCP session between ticks
         self.lpool = ThreadPoolExecutor(6)
         self.wpool = ThreadPoolExecutor(WORKERS)
-        self.fpool = ThreadPoolExecutor(3)  # fast lane's own list readers
+        self.fpool = ThreadPoolExecutor(4)  # fast lane's own list readers
         self.ilocks, self.ilocks_lock = {}, threading.Lock()
         self.st = {"fp": {}, "missing": {}, "uw": {}, "pay": {}, "cancel_done": [], "alerts": {}, "has_deal": {}, "review": {}}
         if os.path.exists(STATE_FILE):
@@ -1038,6 +1038,8 @@ class Sync:
         seconds; a quote with no deal yet or a new status is synced at once. The
         tick does everything else (field fills, payments, backfill)."""
         fs = [self.fpool.submit(self._list, 1, status=st, limit=10) for st in ("quoted", "needs_review", "purchased")]
+        # brand-new quotes from London brokers not filed under the London parent (Pro-am, Firebird): whole book, London kept
+        fs.append(self.fpool.submit(self._list, 1, scoped=False, limit=25))
         done = []
         for f in fs:
             for q in f.result():
