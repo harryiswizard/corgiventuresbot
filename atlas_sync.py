@@ -368,6 +368,8 @@ class Sync:
         # long-lived pools, so each thread keeps its MCP session between ticks
         self.lpool = ThreadPoolExecutor(6)
         self.wpool = ThreadPoolExecutor(WORKERS)
+        self.fpool = ThreadPoolExecutor(3)  # fast lane's own list readers
+        self.ilocks, self.ilocks_lock = {}, threading.Lock()
         self.st = {"fp": {}, "missing": {}, "uw": {}, "pay": {}, "cancel_done": [], "alerts": {}, "has_deal": {}, "review": {}}
         if os.path.exists(STATE_FILE):
             try:
@@ -1023,6 +1025,36 @@ class Sync:
         self.st["backfilled"][deal_id] = time.time()
         return r
 
+    def ilock(self, k):
+        """One lock per insured, shared by the fast lane and the minute tick, so
+        the two never create the same deal twice."""
+        with self.ilocks_lock:
+            return self.ilocks.setdefault(k, threading.Lock())
+
+    def fast(self):
+        """Fast lane: the newest London quotes in each live status, read every few
+        seconds; a quote with no deal yet or a new status is synced at once. The
+        tick does everything else (field fills, payments, backfill)."""
+        fs = [self.fpool.submit(self._list, 1, status=st, limit=10) for st in ("quoted", "needs_review", "purchased")]
+        done = []
+        for f in fs:
+            for q in f.result():
+                qn = q["quote_number"]
+                if not STAGE_OF.get(q.get("status")) or qn in self.skip:
+                    continue
+                fp = "|".join(str(q.get(k)) for k in ("status", "premium", "partner_id", "quoted_at"))
+                if qn in self.st["has_deal"] and self.st["fp"].get(qn) == fp:
+                    continue
+                with self.ilock(norm(q.get("insured_name")) or qn):
+                    if qn in self.st["has_deal"] and self.st["fp"].get(qn) == fp:
+                        continue  # the tick got there first
+                    r = self.process(q, fp)
+                    if r not in ("wait", "error", "atlas-refused"):
+                        self.st["fp"][qn] = fp
+                done.append(qn + " " + r)
+                self.save()
+        return done
+
     def tick(self, deep=False):
         t0 = time.time()
         self.refresh_refs()
@@ -1065,7 +1097,8 @@ class Sync:
                 if time.time() > stop:
                     return
                 try:
-                    r = self.process(q, fp)
+                    with self.ilock(k):
+                        r = self.process(q, fp)
                 except LookupError:
                     r = "atlas-refused"
                 except RuntimeError as e:
@@ -1134,6 +1167,25 @@ def main():
     run = float(os.environ.get("RUN_SECONDS", "0"))
     every = float(os.environ.get("TICK_SECONDS", "60"))
     end = time.time() + run
+    fast_every = float(os.environ.get("FAST_SECONDS", "5"))
+
+    def fast_loop():
+        ok_at, warned = time.time(), False
+        while time.time() < end:
+            t0 = time.time()
+            try:
+                for d in s.fast():
+                    log("fast", d)
+                ok_at = time.time()
+                if warned:
+                    alert("Atlas → Twenty sync: fast lane working again.")
+                    warned = False
+            except Exception as e:  # keep going; tell Harry if it stays broken
+                log("fast failed:", type(e).__name__, re.sub(r'"[^"]*"|\'[^\']*\'', '"…"', str(e))[:120])
+            if time.time() - ok_at > 300 and not warned:
+                alert("Atlas → Twenty sync: fast lane has failed for 5 min (new quotes are slow). The minute sync is still running.")
+                warned = True
+            time.sleep(max(0.5, fast_every - (time.time() - t0)))
     n = 0
     while True:
         t0 = time.time()
@@ -1148,6 +1200,8 @@ def main():
             if not VERBOSE and n < 3:
                 import traceback
                 log("  at", " <- ".join("%s:%s" % (f.name, f.lineno) for f in reversed(traceback.extract_tb(e.__traceback__))))
+        if n == 0 and fast_every > 0:  # after the first tick has loaded Partners/owners
+            threading.Thread(target=fast_loop, daemon=True).start()
         n += 1
         if time.time() + every > end:
             break

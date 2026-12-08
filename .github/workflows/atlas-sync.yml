@@ -61,8 +61,9 @@ jobs:
           # Quotes never to touch (Harry's deliberate Closed Lost / known dupes).
           SKIP_QUOTES: ${{ vars.ATLAS_SYNC_SKIP }}
           RUN_SECONDS: "20400"
-          TICK_SECONDS: "20"
-          TICK_BUDGET: "18"
+          TICK_SECONDS: "30"
+          TICK_BUDGET: "28"
+          FAST_SECONDS: "5"
         run: python3 atlas_sync.py
 
       - name: Save state
